@@ -63,11 +63,13 @@
   #yes:hover { transform: scale(1.05); }
   .heart { overflow: hidden; }
   #no {
+    font-size: 1.9rem;
     background: #fff;
     color: #6a1b3d;
-    transition: left .25s ease, top .25s ease;
     z-index: 10;
   }
+  /* Only the touch/keyboard "teleport" is animated; physics moves it frame by frame */
+  #no.jumping { transition: left .25s ease, top .25s ease; }
   #no.moving { position: fixed; }
   #result { display: none; }
   #result h1 { font-size: clamp(2rem, 8vw, 4rem); }
@@ -128,15 +130,33 @@
     }
     if (fallback) ({ x, y } = fallback);
 
-    if (!noBtn.classList.contains('moving')) {
-      // Pin it at its current spot first so the jump animates smoothly
-      noBtn.style.left = current.left + 'px';
-      noBtn.style.top = current.top + 'px';
-      noBtn.classList.add('moving');
-      noBtn.offsetWidth; // force reflow
-    }
-    noBtn.style.left = x + 'px';
-    noBtn.style.top = y + 'px';
+    pin();
+    noBtn.offsetWidth;                 // force reflow so the jump animates from here
+    noBtn.classList.add('jumping');
+    px = x; py = y; vx = 0; vy = 0;
+    render();
+    jumpingUntil = performance.now() + 300;
+    clearTimeout(jumpTimer);
+    jumpTimer = setTimeout(() => noBtn.classList.remove('jumping'), 300);
+  }
+
+  // ---------- Position state shared by the jump and the physics ----------
+  let px = 0, py = 0, vx = 0, vy = 0;  // position (px) and velocity (px per frame)
+  let jumpingUntil = 0, jumpTimer;
+  const isFree = () => noBtn.classList.contains('moving');
+
+  function render() {
+    noBtn.style.left = px + 'px';
+    noBtn.style.top = py + 'px';
+  }
+
+  // Take the button out of the row and fix it where it currently is
+  function pin() {
+    if (isFree()) return;
+    const r = noBtn.getBoundingClientRect();
+    px = r.left; py = r.top;
+    render();
+    noBtn.classList.add('moving');
   }
 
   // Each plea = a fixed start + an ending repeated a random number of times (min..max),
@@ -147,7 +167,7 @@
     { base: 'אמיר', rep: 'ה',  min: 1, max: 6  },
     { base: '',     rep: '👀', min: 1, max: 5  },
     { base: '',     rep: 'אה', min: 2, max: 7  },
-    { base: '',     rep: '?',  min: 8, max: 20 },
+    { base: '',     rep: '🫴', min: 1, max: 5  },
   ];
   function pleaText({ base, rep, min, max }) {
     const n = min + Math.floor(Math.random() * (max - min + 1));
@@ -168,40 +188,185 @@
     yesBtn.style.fontSize = `calc(1.5rem + ${p} * (min(16vw, 18vh) - 1.5rem))`;
     askHeart.style.fontSize = `calc(${1 - p} * clamp(3rem, 14vw, 6rem))`;
 
-    noBtn.style.fontSize = Math.max(0.75, 1.5 * Math.pow(0.92, tries)) + 'rem';
+    noBtn.style.fontSize = Math.max(1, 1.9 * Math.pow(0.92, tries)) + 'rem';
     noBtn.textContent = pleaText(PLEAS[(tries - 1) % PLEAS.length]);
   }
 
-  function dodge(e) {
-    if (e && e.cancelable) e.preventDefault();
-    if (e) e.stopPropagation();
-    // A single tap fires several events (pointerdown, touchstart, ...): count it once
+  // A single tap fires several events (pointerdown, touchstart, ...): count it once
+  function registerTry() {
     const now = Date.now();
     if (now - lastDodge > 250) escalate();
     lastDodge = now;
+  }
+
+  // Touch / pen / keyboard: teleport to a random spot
+  function dodge(e) {
+    if (e && e.cancelable) e.preventDefault();
+    if (e) e.stopPropagation();
+    registerTry();
     moveNo();
   }
 
-  // Desktop: run away when the mouse comes near
-  noBtn.addEventListener('mouseenter', dodge);
+  // ---------- Mouse: flee from the cursor with physics ----------
+  const R = 200;            // how close (px) the cursor gets before it starts fleeing
+  const PUSH = 4.5;         // strongest acceleration, px/frame², when fully rested
+  const MAX_SPEED = 38;     // top speed, px/frame, when fully rested
+  const FRICTION = 0.93;    // velocity kept per frame
+  const BOUNCE = 0.75;      // speed kept after hitting a wall
+  const MIN_ENERGY = 0.3;   // never gets more tired than this
+  const TIRE_RATE = 0.0012; // energy lost per frame while being chased (~10s to exhaustion)
+  const REST_RATE = 0.0005; // energy regained per frame when the cursor is far away
+  let energy = 1;
+  let cursorClose = false;
+  let lastTouchTry = 0;
+  let panicDir = null;
+  let finished = false;
+  const mouse = { x: 0, y: 0, active: false };
+
+  window.addEventListener('pointermove', e => {
+    if (e.pointerType !== 'mouse') return;
+    mouse.x = e.clientX; mouse.y = e.clientY; mouse.active = true;
+  });
+  document.addEventListener('mouseout', e => { if (!e.relatedTarget) mouse.active = false; });
+
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  function physics(dt) {
+    const w = noBtn.offsetWidth, h = noBtn.offsetHeight;
+    const W = window.innerWidth, H = window.innerHeight;
+    const r = isFree() ? { left: px, top: py, right: px + w, bottom: py + h }
+                       : noBtn.getBoundingClientRect();
+
+    // Distance from the cursor to the nearest edge of the button
+    let d = Infinity;
+    if (mouse.active) {
+      d = Math.hypot(mouse.x - clamp(mouse.x, r.left, r.right),
+                     mouse.y - clamp(mouse.y, r.top, r.bottom));
+    }
+    const chased = d < R;
+
+    // Tries (grow "כן", next plea): each fresh close approach counts once,
+    // and so does every second the cursor stays right on the button
+    const now = performance.now();
+    if (d < R * 0.3 && !cursorClose) { cursorClose = true; registerTry(); lastTouchTry = now; }
+    else if (d > R * 0.6) cursorClose = false;
+    if (d === 0 && now - lastTouchTry > 1000) { registerTry(); lastTouchTry = now; }
+
+    // Fatigue: tires while chased, slowly recovers when left alone
+    energy = chased ? Math.max(MIN_ENERGY, energy - TIRE_RATE * dt)
+                    : Math.min(1, energy + REST_RATE * dt);
+
+    if (!isFree()) { if (!chased) return; pin(); }
+
+    // Repulsion: stronger the closer the cursor, weaker the more tired
+    let fx = 0, fy = 0;
+    if (chased) {
+      let ux = px + w / 2 - mouse.x, uy = py + h / 2 - mouse.y;
+      let len = Math.hypot(ux, uy);
+      if (len < 8) {
+        // Cursor is right on its middle: keep running the way it's already going
+        // (or pick one direction and stick to it) instead of jittering in place
+        if (Math.hypot(vx, vy) > 0.5) { ux = vx; uy = vy; }
+        else {
+          if (!panicDir) { const a = Math.random() * Math.PI * 2; panicDir = { x: Math.cos(a), y: Math.sin(a) }; }
+          ux = panicDir.x; uy = panicDir.y;
+        }
+        len = Math.hypot(ux, uy);
+      } else panicDir = null;
+      const strength = PUSH * energy * Math.pow(1 - d / R, 1.5) + 0.15 * energy;
+      fx = ux / len * strength;
+      fy = uy / len * strength;
+
+      // Pinned against a wall? Slide along it instead of pushing into it,
+      // so it can't simply be cornered
+      const E = 4;
+      if ((px <= MARGIN + E && fx < 0) || (px >= W - w - MARGIN - E && fx > 0)) {
+        fy += Math.sign(fy || (H / 2 - py - h / 2) || 1) * Math.abs(fx); fx = 0;
+      }
+      if ((py <= MARGIN + E && fy < 0) || (py >= H - h - MARGIN - E && fy > 0)) {
+        fx += Math.sign(fx || (W / 2 - px - w / 2) || 1) * Math.abs(fy); fy = 0;
+      }
+    }
+
+    vx = (vx + fx * dt) * Math.pow(FRICTION, dt);
+    vy = (vy + fy * dt) * Math.pow(FRICTION, dt);
+    const speed = Math.hypot(vx, vy), maxS = MAX_SPEED * energy;
+    if (speed > maxS) { vx *= maxS / speed; vy *= maxS / speed; }
+
+    px += vx * dt;
+    py += vy * dt;
+
+    // Bounce off the edges of the screen
+    const maxX = Math.max(MARGIN, W - w - MARGIN), maxY = Math.max(MARGIN, H - h - MARGIN);
+    if (px < MARGIN) { px = MARGIN; vx = Math.abs(vx) * BOUNCE; }
+    if (px > maxX)   { px = maxX;   vx = -Math.abs(vx) * BOUNCE; }
+    if (py < MARGIN) { py = MARGIN; vy = Math.abs(vy) * BOUNCE; }
+    if (py > maxY)   { py = maxY;   vy = -Math.abs(vy) * BOUNCE; }
+
+    // Bounce off "כן" too, so it never hides it
+    const y = yesBtn.getBoundingClientRect(), pad = 8;
+    if (px < y.right + pad && px + w > y.left - pad && py < y.bottom + pad && py + h > y.top - pad) {
+      const exits = [
+        { dx: y.left - pad - w - px, dy: 0, axis: 'x', dir: -1 },
+        { dx: y.right + pad - px,    dy: 0, axis: 'x', dir: 1 },
+        { dx: 0, dy: y.top - pad - h - py, axis: 'y', dir: -1 },
+        { dx: 0, dy: y.bottom + pad - py,  axis: 'y', dir: 1 },
+      ].filter(o => px + o.dx >= MARGIN && px + o.dx <= maxX && py + o.dy >= MARGIN && py + o.dy <= maxY)
+       .sort((a, b) => Math.abs(a.dx + a.dy) - Math.abs(b.dx + b.dy));
+      const o = exits[0];
+      if (o) {
+        px += o.dx; py += o.dy;
+        if (o.axis === 'x') vx = o.dir * Math.abs(vx) * BOUNCE;
+        else                vy = o.dir * Math.abs(vy) * BOUNCE;
+      }
+    }
+
+    render();
+  }
+
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min((now - last) / 16.7, 3);   // in 60fps frames; capped after tab switches
+    last = now;
+    if (finished) return;
+    if (now > jumpingUntil && (mouse.active || isFree())) physics(dt);
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // Caught it with the mouse anyway? A burst of adrenaline flings it away
+  noBtn.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'mouse') return dodge(e);
+    e.preventDefault();
+    pin();
+    let ux = px + noBtn.offsetWidth / 2 - e.clientX, uy = py + noBtn.offsetHeight / 2 - e.clientY;
+    const len = Math.hypot(ux, uy) || 1;
+    energy = Math.min(1, energy + 0.25);
+    vx = ux / len * MAX_SPEED * energy;
+    vy = uy / len * MAX_SPEED * energy;
+    registerTry();
+  });
   // Phone: run away on touch (passive:false so we can cancel the tap)
   noBtn.addEventListener('touchstart', dodge, { passive: false });
-  // Pen / any other pointer
-  noBtn.addEventListener('pointerdown', dodge);
   // Keyboard users tabbing to it
   noBtn.addEventListener('focus', () => { noBtn.blur(); dodge(); });
   // Safety net: a click never counts as "no"
-  noBtn.addEventListener('click', dodge);
+  noBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); });
 
   // Keep it on-screen if the window is resized / phone is rotated
   window.addEventListener('resize', () => {
-    if (noBtn.classList.contains('moving')) moveNo();
+    if (!isFree()) return;
+    px = clamp(px, MARGIN, Math.max(MARGIN, window.innerWidth - noBtn.offsetWidth - MARGIN));
+    py = clamp(py, MARGIN, Math.max(MARGIN, window.innerHeight - noBtn.offsetHeight - MARGIN));
+    render();
   });
 
   yesBtn.addEventListener('click', () => {
     document.getElementById('ask').style.display = 'none';
     noBtn.style.display = 'none';
+    finished = true;
     document.getElementById('result').style.display = 'flex';
+    playTune();
     const emojis = ['💖', '💕', '🌸', '✨', '🥰', '💘'];
     for (let i = 0; i < 60; i++) {
       const s = document.createElement('span');
@@ -212,7 +377,47 @@
       s.style.animationDelay = Math.random() * 2 + 's';
       document.body.appendChild(s);
     }
-  });
+  }, { once: true });
+
+  // ---------- Happy tune, synthesized with the Web Audio API ----------
+  function playTune() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = new AC();
+    ctx.resume();
+    const master = ctx.createGain();
+    master.gain.value = 0.25;
+    master.connect(ctx.destination);
+
+    function note(freq, start, dur, type = 'triangle', vol = 1) {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.value = freq;
+      const t = ctx.currentTime + start;
+      g.gain.setValueAtTime(0, t);
+      g.gain.linearRampToValueAtTime(vol, t + 0.02);           // quick attack
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);     // soft decay
+      osc.connect(g).connect(master);
+      osc.start(t);
+      osc.stop(t + dur + 0.05);
+    }
+
+    // C D E G | E G C(high) ... G C(high, held) — a little "ta-da!"
+    const C5 = 523.25, D5 = 587.33, E5 = 659.25, G5 = 783.99, C6 = 1046.5;
+    const melody = [
+      [C5, 0.00, 0.18], [D5, 0.14, 0.18], [E5, 0.28, 0.18], [G5, 0.42, 0.25],
+      [E5, 0.62, 0.18], [G5, 0.76, 0.18], [C6, 0.90, 0.35],
+      [G5, 1.20, 0.15], [C6, 1.34, 1.10],
+    ];
+    melody.forEach(([f, s, d]) => note(f, s, d));
+    // A warm chord under the final note
+    [261.63, 329.63, 392.0].forEach(f => note(f, 1.34, 1.3, 'sine', 0.5));
+    // Sparkle on top
+    [2093, 2637, 3136].forEach((f, i) => note(f, 1.4 + i * 0.07, 0.3, 'sine', 0.25));
+
+    setTimeout(() => ctx.close(), 3500);
+  }
 </script>
 </body>
 </html>
