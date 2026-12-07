@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>תצא איתי?</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    font-family: "Segoe UI", Arial, "Noto Sans Hebrew", sans-serif;
+    background: linear-gradient(135deg, #ffd1dc, #ffe9f0 50%, #fbc2eb);
+    color: #6a1b3d;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+  main {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2rem;
+    padding: 1rem;
+    text-align: center;
+  }
+  h1 {
+    font-size: clamp(2.2rem, 9vw, 4.5rem);
+    margin: 0;
+  }
+  .heart { font-size: clamp(3rem, 14vw, 6rem); animation: beat 1.2s infinite; }
+  @keyframes beat { 0%,100% { transform: scale(1); } 15% { transform: scale(1.15); } 30% { transform: scale(1); } }
+  .buttons {
+    display: flex;
+    gap: 1.5rem;
+    align-items: center;
+    justify-content: center;
+  }
+  button {
+    font: inherit;
+    font-size: 1.5rem;
+    font-weight: bold;
+    padding: 0.7rem 2.2rem;
+    border: none;
+    border-radius: 999px;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.15);
+  }
+  #yes { background: #e91e63; color: #fff; transition: transform .15s; }
+  #yes:hover { transform: scale(1.08); }
+  #no {
+    background: #fff;
+    color: #6a1b3d;
+    transition: left .25s ease, top .25s ease;
+    z-index: 10;
+  }
+  #no.moving { position: fixed; }
+  #result { display: none; }
+  #result h1 { font-size: clamp(2rem, 8vw, 4rem); }
+  .confetti {
+    position: fixed;
+    top: -2rem;
+    font-size: 1.6rem;
+    pointer-events: none;
+    animation: fall linear forwards;
+  }
+  @keyframes fall { to { transform: translateY(110vh) rotate(360deg); } }
+</style>
+</head>
+<body>
+<main id="ask">
+  <div class="heart">💖</div>
+  <h1>תצא איתי?</h1>
+  <div class="buttons">
+    <button id="yes" type="button">כן</button>
+    <button id="no" type="button">לא</button>
+  </div>
+</main>
+
+<main id="result">
+  <div class="heart">🥰</div>
+  <h1>יששש! ידעתי! 💕</h1>
+</main>
+
+<script>
+  const noBtn = document.getElementById('no');
+  const yesBtn = document.getElementById('yes');
+  const MARGIN = 12;
+
+  function overlaps(a, b, pad) {
+    return !(a.right + pad < b.left || a.left - pad > b.right ||
+             a.bottom + pad < b.top || a.top - pad > b.bottom);
+  }
+
+  function moveNo() {
+    const w = noBtn.offsetWidth;
+    const h = noBtn.offsetHeight;
+    const maxX = Math.max(MARGIN, window.innerWidth - w - MARGIN);
+    const maxY = Math.max(MARGIN, window.innerHeight - h - MARGIN);
+    const current = noBtn.getBoundingClientRect();
+    const yesRect = yesBtn.getBoundingClientRect();
+
+    let x, y, tries = 0;
+    do {
+      x = MARGIN + Math.random() * (maxX - MARGIN);
+      y = MARGIN + Math.random() * (maxY - MARGIN);
+      const r = { left: x, top: y, right: x + w, bottom: y + h };
+      // Avoid covering "yes" and make sure it actually jumps away from the finger
+      const farEnough = Math.hypot(x - current.left, y - current.top) > Math.min(window.innerWidth, window.innerHeight) / 3;
+      if (!overlaps(r, yesRect, 20) && farEnough) break;
+    } while (++tries < 50);
+
+    if (!noBtn.classList.contains('moving')) {
+      // Pin it at its current spot first so the jump animates smoothly
+      noBtn.style.left = current.left + 'px';
+      noBtn.style.top = current.top + 'px';
+      noBtn.classList.add('moving');
+      noBtn.offsetWidth; // force reflow
+    }
+    noBtn.style.left = x + 'px';
+    noBtn.style.top = y + 'px';
+  }
+
+  function dodge(e) {
+    e.preventDefault();
+    e.stopPropagation();
+    moveNo();
+  }
+
+  // Desktop: run away when the mouse comes near
+  noBtn.addEventListener('mouseenter', moveNo);
+  // Phone: run away on touch (passive:false so we can cancel the tap)
+  noBtn.addEventListener('touchstart', dodge, { passive: false });
+  // Pen / any other pointer
+  noBtn.addEventListener('pointerdown', dodge);
+  // Keyboard users tabbing to it
+  noBtn.addEventListener('focus', () => { noBtn.blur(); moveNo(); });
+  // Safety net: a click never counts as "no"
+  noBtn.addEventListener('click', dodge);
+
+  // Keep it on-screen if the window is resized / phone is rotated
+  window.addEventListener('resize', () => {
+    if (noBtn.classList.contains('moving')) moveNo();
+  });
+
+  yesBtn.addEventListener('click', () => {
+    document.getElementById('ask').style.display = 'none';
+    noBtn.style.display = 'none';
+    document.getElementById('result').style.display = 'flex';
+    const emojis = ['💖', '💕', '🌸', '✨', '🥰', '💘'];
+    for (let i = 0; i < 60; i++) {
+      const s = document.createElement('span');
+      s.className = 'confetti';
+      s.textContent = emojis[Math.floor(Math.random() * emojis.length)];
+      s.style.left = Math.random() * 100 + 'vw';
+      s.style.animationDuration = 2.5 + Math.random() * 3 + 's';
+      s.style.animationDelay = Math.random() * 2 + 's';
+      document.body.appendChild(s);
+    }
+  });
+</script>
+</body>
+</html>
