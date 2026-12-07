@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>תצא איתי?</title>
+<title>הולכים לטייל בשישי?</title>
 <style>
   * { box-sizing: border-box; }
   html, body {
@@ -67,9 +67,15 @@
     background: #fff;
     color: #6a1b3d;
     z-index: 10;
+    touch-action: none;              /* no double-tap zoom / gestures on it */
+    -webkit-touch-callout: none;     /* no long-press menu on iOS */
   }
   /* Only the touch/keyboard "teleport" is animated; physics moves it frame by frame */
-  #no.jumping { transition: left .25s ease, top .25s ease; }
+  #no.jumping {
+    transition: left .18s cubic-bezier(.2, .8, .3, 1), top .18s cubic-bezier(.2, .8, .3, 1);
+    animation: squish .18s ease-out;
+  }
+  @keyframes squish { 0% { transform: scale(.7); } 60% { transform: scale(1.12); } 100% { transform: scale(1); } }
   #no.moving { position: fixed; }
   #result { display: none; }
   #result h1 { font-size: clamp(2rem, 8vw, 4rem); }
@@ -86,7 +92,7 @@
 <body>
 <main id="ask">
   <div class="heart">💖</div>
-  <h1>תצא איתי?</h1>
+  <h1>הולכים לטייל בשישי?</h1>
   <div class="buttons">
     <button id="yes" type="button">כן</button>
     <button id="no" type="button">לא</button>
@@ -108,7 +114,13 @@
              a.bottom + pad < b.top || a.top - pad > b.bottom);
   }
 
-  function moveNo() {
+  // Distance from a point to the nearest edge of a rectangle (0 if inside)
+  function distToRect(x, y, r) {
+    return Math.hypot(x - clamp(x, r.left, r.right), y - clamp(y, r.top, r.bottom));
+  }
+
+  // Teleport to a random spot. `fingers` = points to land well away from.
+  function moveNo(fingers = []) {
     const w = noBtn.offsetWidth;
     const h = noBtn.offsetHeight;
     const maxX = Math.max(MARGIN, window.innerWidth - w - MARGIN);
@@ -116,28 +128,30 @@
     const current = noBtn.getBoundingClientRect();
     const yesRect = yesBtn.getBoundingClientRect();
 
-    // Avoid covering "yes" and make sure it actually jumps away from the finger.
-    // If no spot satisfies both, settle for one that at least doesn't cover "yes".
-    let x, y, fallback = null;
-    for (let attempt = 0; attempt < 200; attempt++) {
-      x = MARGIN + Math.random() * (maxX - MARGIN);
-      y = MARGIN + Math.random() * (maxY - MARGIN);
+    // Best: doesn't cover "yes", far from the fingers, and a real jump from where it was.
+    // Otherwise take the best spot found, in that order of importance.
+    let best = null, bestScore = -1;
+    for (let attempt = 0; attempt < 300; attempt++) {
+      const x = MARGIN + Math.random() * (maxX - MARGIN);
+      const y = MARGIN + Math.random() * (maxY - MARGIN);
       const r = { left: x, top: y, right: x + w, bottom: y + h };
       const clear = !overlaps(r, yesRect, 12);
+      const awayFromFingers = fingers.every(f => distToRect(f.x, f.y, r) > TOUCH_RADIUS * 2);
       const farEnough = Math.hypot(x - current.left, y - current.top) > Math.min(window.innerWidth, window.innerHeight) / 3;
-      if (clear && farEnough) { fallback = null; break; }
-      if (clear && !fallback) fallback = { x, y };
+      const score = (clear ? 4 : 0) + (awayFromFingers ? 2 : 0) + (farEnough ? 1 : 0);
+      if (score > bestScore) { best = { x, y }; bestScore = score; }
+      if (score === 7) break;
     }
-    if (fallback) ({ x, y } = fallback);
 
     pin();
+    noBtn.classList.remove('jumping');
     noBtn.offsetWidth;                 // force reflow so the jump animates from here
     noBtn.classList.add('jumping');
-    px = x; py = y; vx = 0; vy = 0;
+    px = best.x; py = best.y; vx = 0; vy = 0;
     render();
-    jumpingUntil = performance.now() + 300;
+    jumpingUntil = performance.now() + 200;
     clearTimeout(jumpTimer);
-    jumpTimer = setTimeout(() => noBtn.classList.remove('jumping'), 300);
+    jumpTimer = setTimeout(() => noBtn.classList.remove('jumping'), 200);
   }
 
   // ---------- Position state shared by the jump and the physics ----------
@@ -199,12 +213,19 @@
     lastDodge = now;
   }
 
+  // Where the fingers (or pen) of an event are
+  function fingersOf(e) {
+    if (!e) return [];
+    if (e.touches) return Array.from(e.touches, t => ({ x: t.clientX, y: t.clientY }));
+    return e.clientX !== undefined ? [{ x: e.clientX, y: e.clientY }] : [];
+  }
+
   // Touch / pen / keyboard: teleport to a random spot
   function dodge(e) {
     if (e && e.cancelable) e.preventDefault();
     if (e) e.stopPropagation();
     registerTry();
-    moveNo();
+    moveNo(fingersOf(e));
   }
 
   // ---------- Mouse: flee from the cursor with physics ----------
@@ -256,7 +277,7 @@
     energy = chased ? Math.max(MIN_ENERGY, energy - TIRE_RATE * dt)
                     : Math.min(1, energy + REST_RATE * dt);
 
-    if (!isFree()) { if (!chased) return; pin(); }
+    if (!isFree()) { if (!chased && !touchMode) return; pin(); }
 
     // Repulsion: stronger the closer the cursor, weaker the more tired
     let fx = 0, fy = 0;
@@ -288,6 +309,13 @@
       }
     }
 
+    // Touch devices: wander slowly around the screen so it's hard to aim at
+    if (touchMode) {
+      wanderAngle += (Math.random() - 0.5) * 0.3 * dt;
+      fx += Math.cos(wanderAngle) * DRIFT_ACCEL;
+      fy += Math.sin(wanderAngle) * DRIFT_ACCEL;
+    }
+
     vx = (vx + fx * dt) * Math.pow(FRICTION, dt);
     vy = (vy + fy * dt) * Math.pow(FRICTION, dt);
     const speed = Math.hypot(vx, vy), maxS = MAX_SPEED * energy;
@@ -302,6 +330,7 @@
     if (px > maxX)   { px = maxX;   vx = -Math.abs(vx) * BOUNCE; }
     if (py < MARGIN) { py = MARGIN; vy = Math.abs(vy) * BOUNCE; }
     if (py > maxY)   { py = maxY;   vy = -Math.abs(vy) * BOUNCE; }
+    let bounced = px === MARGIN || px === maxX || py === MARGIN || py === maxY;
 
     // Bounce off "כן" too, so it never hides it
     const y = yesBtn.getBoundingClientRect(), pad = 8;
@@ -318,8 +347,12 @@
         px += o.dx; py += o.dy;
         if (o.axis === 'x') vx = o.dir * Math.abs(vx) * BOUNCE;
         else                vy = o.dir * Math.abs(vy) * BOUNCE;
+        bounced = true;
       }
     }
+
+    // After a bounce, keep drifting the way it bounced instead of back into the wall
+    if (touchMode && bounced && Math.hypot(vx, vy) > 0.05) wanderAngle = Math.atan2(vy, vx);
 
     render();
   }
@@ -329,14 +362,14 @@
     const dt = Math.min((now - last) / 16.7, 3);   // in 60fps frames; capped after tab switches
     last = now;
     if (finished) return;
-    if (now > jumpingUntil && (mouse.active || isFree())) physics(dt);
+    if (now > jumpingUntil && (mouse.active || isFree() || touchMode)) physics(dt);
     requestAnimationFrame(loop);
   }
   requestAnimationFrame(loop);
 
   // Caught it with the mouse anyway? A burst of adrenaline flings it away
   noBtn.addEventListener('pointerdown', e => {
-    if (e.pointerType !== 'mouse') return dodge(e);
+    if (e.pointerType !== 'mouse') return;   // fingers and pens: see onFinger below
     e.preventDefault();
     pin();
     let ux = px + noBtn.offsetWidth / 2 - e.clientX, uy = py + noBtn.offsetHeight / 2 - e.clientY;
@@ -346,12 +379,43 @@
     vy = uy / len * MAX_SPEED * energy;
     registerTry();
   });
-  // Phone: run away on touch (passive:false so we can cancel the tap)
-  noBtn.addEventListener('touchstart', dodge, { passive: false });
+  // ---------- Touch: flee from fingers and drift around ----------
+  const TOUCH_RADIUS = 80;   // a finger this close (px) makes it jump away
+  const DRIFT_ACCEL = 0.08;  // gentle push for the slow wander (about 70px a second)
+  let touchMode = window.matchMedia('(hover: none) and (pointer: coarse)').matches;
+  let wanderAngle = Math.random() * Math.PI * 2;
+
+  // Listens on the whole page, before anything else sees the event, so a finger
+  // is caught whether it lands on the button or just near it
+  function onFinger(e) {
+    if (finished || e.pointerType === 'mouse') return;   // the mouse has its own physics
+    const startsOnNo = (e.type === 'touchstart' || e.type === 'pointerdown') && noBtn.contains(e.target);
+    // A touch that starts on "לא" must never become a tap
+    if (startsOnNo && e.cancelable) e.preventDefault();
+    touchMode = true;
+
+    const fingers = fingersOf(e);
+    const r = noBtn.getBoundingClientRect();
+    const near = startsOnNo || fingers.some(f => distToRect(f.x, f.y, r) < TOUCH_RADIUS);
+    // One touch fires several events (pointerdown, touchstart): jump only once
+    if (!near || performance.now() < jumpingUntil) return;
+    registerTry();
+    moveNo(fingers);
+  }
+  document.addEventListener('touchstart', onFinger, { capture: true, passive: false });
+  document.addEventListener('touchmove', onFinger, { capture: true, passive: false });
+  document.addEventListener('pointerdown', onFinger, true);   // pens, and browsers without touch events
+
   // Keyboard users tabbing to it
   noBtn.addEventListener('focus', () => { noBtn.blur(); dodge(); });
-  // Safety net: a click never counts as "no"
-  noBtn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); });
+  // Safety net: a click on "לא" never gets through, from any source
+  document.addEventListener('click', e => {
+    if (!noBtn.contains(e.target)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (performance.now() >= jumpingUntil) { registerTry(); moveNo(); }
+  }, true);
+  noBtn.addEventListener('contextmenu', e => e.preventDefault());
 
   // Keep it on-screen if the window is resized / phone is rotated
   window.addEventListener('resize', () => {
