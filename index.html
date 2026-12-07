@@ -42,16 +42,26 @@
     font: inherit;
     font-size: 1.5rem;
     font-weight: bold;
-    padding: 0.7rem 2.2rem;
+    padding: 0.45em 1.45em;
     border: none;
     border-radius: 999px;
     cursor: pointer;
     user-select: none;
     -webkit-user-select: none;
+    white-space: nowrap;
     box-shadow: 0 4px 14px rgba(0,0,0,0.15);
   }
-  #yes { background: #e91e63; color: #fff; transition: transform .15s; }
-  #yes:hover { transform: scale(1.08); }
+  #yes {
+    background: #e91e63;
+    color: #fff;
+    border-radius: 1em;
+    padding: 0;
+    width: 5.6em;
+    height: 2.2em;
+    transition: transform .15s;
+  }
+  #yes:hover { transform: scale(1.05); }
+  .heart { overflow: hidden; }
   #no {
     background: #fff;
     color: #6a1b3d;
@@ -82,7 +92,7 @@
 </main>
 
 <main id="result">
-  <div class="heart">🥰</div>
+  <div class="heart">🥺</div>
   <h1>יששש! ידעתי! 💕</h1>
 </main>
 
@@ -104,15 +114,19 @@
     const current = noBtn.getBoundingClientRect();
     const yesRect = yesBtn.getBoundingClientRect();
 
-    let x, y, tries = 0;
-    do {
+    // Avoid covering "yes" and make sure it actually jumps away from the finger.
+    // If no spot satisfies both, settle for one that at least doesn't cover "yes".
+    let x, y, fallback = null;
+    for (let attempt = 0; attempt < 200; attempt++) {
       x = MARGIN + Math.random() * (maxX - MARGIN);
       y = MARGIN + Math.random() * (maxY - MARGIN);
       const r = { left: x, top: y, right: x + w, bottom: y + h };
-      // Avoid covering "yes" and make sure it actually jumps away from the finger
+      const clear = !overlaps(r, yesRect, 12);
       const farEnough = Math.hypot(x - current.left, y - current.top) > Math.min(window.innerWidth, window.innerHeight) / 3;
-      if (!overlaps(r, yesRect, 20) && farEnough) break;
-    } while (++tries < 50);
+      if (clear && farEnough) { fallback = null; break; }
+      if (clear && !fallback) fallback = { x, y };
+    }
+    if (fallback) ({ x, y } = fallback);
 
     if (!noBtn.classList.contains('moving')) {
       // Pin it at its current spot first so the jump animates smoothly
@@ -125,20 +139,57 @@
     noBtn.style.top = y + 'px';
   }
 
+  // Each plea = a fixed start + an ending repeated a random number of times (min..max),
+  // so "אמירה" sometimes comes out as "אמירהההה"
+  const PLEAS = [
+    { base: '',     rep: '?',  min: 2, max: 8  },
+    { base: 'ל',    rep: 'א',  min: 2, max: 10 },
+    { base: 'אמיר', rep: 'ה',  min: 1, max: 6  },
+    { base: '',     rep: '👀', min: 1, max: 5  },
+    { base: '',     rep: 'אה', min: 2, max: 7  },
+    { base: '',     rep: '?',  min: 8, max: 20 },
+  ];
+  function pleaText({ base, rep, min, max }) {
+    const n = min + Math.floor(Math.random() * (max - min + 1));
+    return base + rep.repeat(n);
+  }
+  const FULL_AT = 12;          // tries until "כן" fills most of the screen
+  const askHeart = document.querySelector('#ask .heart');
+  let tries = 0;
+  let lastDodge = 0;
+
+  // One escape attempt: grow "כן", shrink "לא", show the next plea
+  function escalate() {
+    tries++;
+    const p = Math.min(tries / FULL_AT, 1);
+
+    yesBtn.style.width    = `calc(8.4rem + ${p} * (90vw - 8.4rem))`;
+    yesBtn.style.height   = `calc(3.3rem + ${p} * (65vh - 3.3rem))`;
+    yesBtn.style.fontSize = `calc(1.5rem + ${p} * (min(16vw, 18vh) - 1.5rem))`;
+    askHeart.style.fontSize = `calc(${1 - p} * clamp(3rem, 14vw, 6rem))`;
+
+    noBtn.style.fontSize = Math.max(0.75, 1.5 * Math.pow(0.92, tries)) + 'rem';
+    noBtn.textContent = pleaText(PLEAS[(tries - 1) % PLEAS.length]);
+  }
+
   function dodge(e) {
-    e.preventDefault();
-    e.stopPropagation();
+    if (e && e.cancelable) e.preventDefault();
+    if (e) e.stopPropagation();
+    // A single tap fires several events (pointerdown, touchstart, ...): count it once
+    const now = Date.now();
+    if (now - lastDodge > 250) escalate();
+    lastDodge = now;
     moveNo();
   }
 
   // Desktop: run away when the mouse comes near
-  noBtn.addEventListener('mouseenter', moveNo);
+  noBtn.addEventListener('mouseenter', dodge);
   // Phone: run away on touch (passive:false so we can cancel the tap)
   noBtn.addEventListener('touchstart', dodge, { passive: false });
   // Pen / any other pointer
   noBtn.addEventListener('pointerdown', dodge);
   // Keyboard users tabbing to it
-  noBtn.addEventListener('focus', () => { noBtn.blur(); moveNo(); });
+  noBtn.addEventListener('focus', () => { noBtn.blur(); dodge(); });
   // Safety net: a click never counts as "no"
   noBtn.addEventListener('click', dodge);
 
